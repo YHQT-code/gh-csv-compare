@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import metadata from './package.json' with { type: 'json' };
+import { readRevisionCSV } from './git-blobs.mjs';
+import { compareCSV } from './vendor/compare.mjs';
+import { parseCSV } from './vendor/parse.mjs';
+
+const help = `Compare a CSV at two local Git revisions by a shared key column.
+
+Usage
+  gh csv-compare --key COLUMN --path PATH [--include-rows] BASE HEAD
+  gh csv-compare --help
+  gh csv-compare --version
+
+Use the same repository-relative Git path in both revisions. JSON output
+contains only the four counts by default. Add --include-rows to include the
+key column name, exact row keys, and changed cell values.
+
+Each CSV may be up to 2 MiB and must use UTF-8. Exit codes are 0 for a match,
+1 for changes, and 2 for invalid input, usage, or an output error.
+`;
+
+function fail(message) {
+  try {
+    writeFileSync(2, `gh csv-compare: ${message}\nUse --help for usage.\n`);
+  } catch {
+    // The caller may have closed stderr as well.
+  }
+  return 2;
+}
+
+function emit(text, status = 0) {
+  try {
+    writeFileSync(1, text);
+    return status;
+  } catch {
+    return fail('Unable to write output.');
+  }
+}
+
+async function readTable(ref, path, side) {
+  try {
+    return parseCSV(await readRevisionCSV(ref, path));
+  } catch (error) {
+    // The Git loader and CSV parser report fixed messages or line numbers.
+    throw new Error(`${side} CSV: ${error.message}`);
+  }
+}
+
+async function main(args) {
+  let command;
+  try {
+    command = parseArgs({
+      args,
+      options: {
+        key: { type: 'string' },
+        path: { type: 'string' },
+        'include-rows': { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+        version: { type: 'boolean' },
+      },
+      allowPositionals: true,
+    });
+  } catch {
+    return fail('Invalid command-line options.');
+  }
+
+  const { values, positionals } = command;
+  if (values.help) return emit(help);
+  if (values.version) return emit(`${metadata.version}\n`);
+  if (!values.key?.trim()) return fail('Specify a key column with --key.');
+  if (!values.path) return fail('Specify a repository-relative CSV path with --path.');
+  if (positionals.length !== 2) return fail('Provide a base revision and a head revision.');
+
+  const [base, head] = positionals;
+  let comparison;
+  try {
+    const [before, after] = await Promise.all([
+      readTable(base, values.path, 'Base'),
+      readTable(head, values.path, 'Head'),
+    ]);
+    comparison = compareCSV(before, after, values.key);
+  } catch (error) {
+    return fail(error.message);
+  }
+
+  const report = {
+    format: 'hanziva-csv-compare/v1',
+    counts: comparison.counts,
+  };
+  if (values['include-rows']) {
+    report.key_column = values.key;
+    report.rows = comparison.rows;
+  }
+
+  const { added, removed, modified } = report.counts;
+  const status = added + removed + modified > 0 ? 1 : 0;
+  return emit(`${JSON.stringify(report, null, 2)}\n`, status);
+}
+
+process.exitCode = await main(process.argv.slice(2));

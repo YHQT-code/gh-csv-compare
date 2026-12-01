@@ -56,7 +56,10 @@ export async function readRevisionCSV(ref, path, cwd = process.cwd()) {
 
   const readError = "Could not read the Git file from the local revision.";
   const entry = await runGit(
-    ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", "-l", commit, "--", path],
+    [
+      "-c", "core.precomposeUnicode=false", // Preserve the path bytes on macOS.
+      "--literal-pathspecs", "ls-tree", "--full-tree", "-z", "-l", commit, "--", path,
+    ],
     cwd,
     readError,
     Buffer.byteLength(path) + 128,

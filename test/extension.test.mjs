@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const extension = fileURLToPath(new URL('../gh-csv-compare', import.meta.url));
 const csvPath = 'order data/订单.csv';
+const decomposedPath = 'order data/cafe\u0301.csv';
 const format = 'hanziva-csv-compare/v1';
 const keyColumn = 'order_id';
 const counts = { added: 1, removed: 1, modified: 1, unchanged: 1 };
@@ -18,6 +19,7 @@ let reordered;
 let changed;
 let malformed;
 let symlink;
+let decomposed;
 
 function git(...args) {
   return execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
@@ -66,6 +68,10 @@ before(() => {
   }).trim();
   git('update-index', '--cacheinfo', `120000,${link},${csvPath}`);
   symlink = commit('symlink');
+  git('config', 'core.precomposeUnicode', 'true');
+  const csvBlob = git('rev-parse', `${base}:${csvPath}`);
+  git('-c', 'core.precomposeUnicode=false', 'update-index', '--add', '--cacheinfo', `100644,${csvBlob},${decomposedPath}`);
+  decomposed = commit('store exact decomposed path');
 });
 
 after(() => {
@@ -98,6 +104,18 @@ test('preserves text keys and changed values in the opt-in detail report', () =>
 
 test('matches data with changed row and column order', () => {
   const same = run('--key', keyColumn, '--path', csvPath, base, reordered);
+  assert.equal(same.status, 0, same.stderr);
+  assert.equal(same.stderr, '');
+  assert.deepEqual(JSON.parse(same.stdout), {
+    format,
+    counts: { added: 0, removed: 0, modified: 0, unchanged: 3 },
+  });
+});
+
+test('reads an exact decomposed Git path in a repository configured to precompose Unicode', () => {
+  const paths = git('ls-tree', '-r', '-z', '--name-only', decomposed).split('\0');
+  assert.ok(paths.includes(decomposedPath));
+  const same = run('--key', keyColumn, '--path', decomposedPath, decomposed, decomposed);
   assert.equal(same.status, 0, same.stderr);
   assert.equal(same.stderr, '');
   assert.deepEqual(JSON.parse(same.stdout), {
